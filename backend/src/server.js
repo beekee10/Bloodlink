@@ -1,4 +1,6 @@
 import './config.js';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
 import connectDB from './db.js';
@@ -8,7 +10,6 @@ import userRoutes from './routes/users.js';
 import hospitalRoutes from './routes/hospitals.js';
 import requestRoutes from './routes/requests.js';
 import donationRoutes from './routes/donations.js';
-import aiRoutes from './routes/ai.js';
 import adminRoutes from './routes/admin.js';
 
 const app = express();
@@ -29,7 +30,6 @@ app.use('/api/users', userRoutes);
 app.use('/api/hospitals', hospitalRoutes);
 app.use('/api/requests', requestRoutes);
 app.use('/api/donations', donationRoutes);
-app.use('/api/ai', aiRoutes);
 app.use('/api/admin', adminRoutes);
 
 // Global Error Handler
@@ -55,4 +55,12 @@ async function startServer() {
   }
 }
 
-startServer();
+const isMainModule =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMainModule) {
+  startServer();
+}
+
+export { app, startServer };

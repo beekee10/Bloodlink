@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate, Link } from 'react-router-dom';
-import { Heart, Mail, Lock, LogIn, ArrowRight } from 'lucide-react';
+import { Heart, Mail, Lock, ArrowRight } from 'lucide-react';
 
 const Login = () => {
-  const { login, loginWithGoogle } = useAuth();
+  const { login } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -25,32 +25,6 @@ const Login = () => {
     } catch (err) {
       setError(err.message || 'Invalid email or password.');
     } finally {
-      setLoading(false);
-    }
-  };
-
-  // Mock Google Sign-In trigger for the demo
-  const handleGoogleLogin = async () => {
-    setError('');
-    setLoading(true);
-    try {
-      // Prompt donor name to populate account details
-      const name = prompt("Enter your Name for Google Demo Login:", "Google User");
-      if (name === null) {
-        setLoading(false);
-        return; // User cancelled
-      }
-      const randomId = Math.floor(1000 + Math.random() * 9000);
-      const googleEmail = `google.${randomId}@gmail.com`;
-
-      const user = await loginWithGoogle(
-        googleEmail,
-        name || 'Google Demo User',
-        'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=120&h=120&q=80'
-      );
-      redirectUser(user.role);
-    } catch (err) {
-      setError(err.message || 'Google Auth Error');
       setLoading(false);
     }
   };

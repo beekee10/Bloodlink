@@ -39,19 +39,6 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const loginWithGoogle = async (email, name, picture) => {
-    try {
-      const res = await api.post('/auth/google', { email, name, picture });
-      const { token, user: loggedUser } = res.data;
-      localStorage.setItem('token', token);
-      localStorage.setItem('user', JSON.stringify(loggedUser));
-      setUser(loggedUser);
-      return loggedUser;
-    } catch (err) {
-      throw new Error(err.response?.data?.error || 'Google login failed.');
-    }
-  };
-
   const register = async (payload) => {
     try {
       const res = await api.post('/auth/register', payload);
@@ -83,7 +70,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, loginWithGoogle, register, logout, refreshUser }}>
+    <AuthContext.Provider value={{ user, loading, login, register, logout, refreshUser }}>
       {children}
     </AuthContext.Provider>
   );

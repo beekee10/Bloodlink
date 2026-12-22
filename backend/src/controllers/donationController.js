@@ -1,165 +1,147 @@
 import * as userService from '../services/userService.js';
 import * as bloodRequestService from '../services/bloodRequestService.js';
 import * as donationService from '../services/donationService.js';
-import * as notificationService from '../services/notificationService.js';
+import { isValidObjectId, validateFutureDate } from '../utils/validation.js';
+import { isTransactionConflictError } from '../utils/transaction.js';
 
 /**
- * Apply as a donor for a specific blood request.
+ * Apply as a donor for a specific blood request inside an ACID transaction.
  */
 async function applyDonation(req, res) {
   const { requestId } = req.body;
-  if (!requestId) return res.status(400).json({ error: 'Blood request ID is required.' });
+  if (!isValidObjectId(requestId)) {
+    return res.status(400).json({ error: 'A valid blood request ID is required.' });
+  }
 
   try {
-    const request = await bloodRequestService.findById(requestId);
-
-    if (!request) return res.status(404).json({ error: 'Blood request not found.' });
-    if (request.status !== 'OPEN') return res.status(400).json({ error: 'This blood request is no longer active.' });
-
-    // Check if donor already applied for this request
-    const existingApp = await donationService.findFirst({
+    await bloodRequestService.expireOverdueRequests({ _id: requestId });
+    const donation = await donationService.applyDonationTransaction({
       requestId,
       donorId: req.user.id
     });
-
-    if (existingApp) {
-      return res.status(400).json({ error: 'You have already applied to this blood request.' });
-    }
-
-    // Check donor profile for eligibility
-    const donor = await userService.findById(req.user.id);
-
-    if (!donor || !donor.donorProfile) {
-      return res.status(404).json({ error: 'Donor profile not found.' });
-    }
-
-    // Verify last donation cool-off
-    const lastDon = donor.donorProfile.lastDonationDate;
-    if (lastDon) {
-      const diff = new Date().getTime() - new Date(lastDon).getTime();
-      const ninetyDays = 90 * 24 * 60 * 60 * 1000;
-      if (diff < ninetyDays) {
-        return res.status(400).json({ error: 'Medically ineligible: You must wait at least 90 days between donations.' });
-      }
-    }
-
-    // Create donation application
-    const donation = await donationService.createDonation({
-      requestId,
-      donorId: req.user.id
-    });
-
-    // Notify the Hospital
-    await notificationService.createNotification(
-      request.hospitalId,
-      'New Donor Application',
-      `${donor.donorProfile.name} (${donor.donorProfile.bloodGroup}) has applied to your request for blood units.`
-    );
-
     res.status(201).json(donation);
   } catch (error) {
-    console.error('Apply donation error:', error);
-    res.status(500).json({ error: 'Server error during application.' });
+    if (isTransactionConflictError(error)) {
+      return res.status(409).json({ error: 'Blood request status changed concurrently. Please refresh and try again.' });
+    }
+    if (!error.status || error.status >= 500) {
+      console.error('Apply donation error:', error);
+    }
+    res.status(error.status || 500).json({ error: error.message || 'Server error during application.' });
   }
 }
 
 /**
- * Get all donation applications for a specific blood request.
+ * Get all donation applications for a specific blood request (unranked, owning hospital only).
+ * Donor phone number is only exposed once the donor is SELECTED, SCHEDULED, or COMPLETED.
  */
 async function getApplicationsByRequest(req, res) {
   const { requestId } = req.params;
+  if (!isValidObjectId(requestId)) {
+    return res.status(400).json({ error: 'Invalid blood request ID.' });
+  }
+
   try {
+    const request = await bloodRequestService.findById(requestId);
+    if (!request) {
+      return res.status(404).json({ error: 'Blood request not found.' });
+    }
+
+    if (request.hospitalId !== req.user.id) {
+      return res.status(403).json({ error: 'Unauthorized: You can only view applications for your own requests.' });
+    }
+
     const applications = await donationService.findManyByRequestId(requestId);
 
-    // Simplify returning format
-    const formatted = applications.map(app => ({
-      id: app.id,
-      status: app.status,
-      scheduledDate: app.scheduledDate,
-      completedAt: app.completedAt,
-      createdAt: app.createdAt,
-      donor: {
-        id: app.donor.id,
-        email: app.donor.email,
-        name: app.donor.donorProfile?.name,
-        phone: app.donor.donorProfile?.phone,
-        bloodGroup: app.donor.donorProfile?.bloodGroup,
-        gender: app.donor.donorProfile?.gender,
-        age: app.donor.donorProfile?.age,
-        weight: app.donor.donorProfile?.weight
-      }
-    }));
+    const formatted = applications.map(app => {
+      const canViewContact = ['SELECTED', 'SCHEDULED', 'COMPLETED'].includes(app.status);
+      return {
+        id: app.id,
+        status: app.status,
+        scheduledDate: app.scheduledDate,
+        completedAt: app.completedAt,
+        createdAt: app.createdAt,
+        donor: {
+          id: app.donor?.id,
+          name: app.donor?.donorProfile?.name,
+          phone: canViewContact ? app.donor?.donorProfile?.phone : null,
+          bloodGroup: app.donor?.donorProfile?.bloodGroup,
+          gender: app.donor?.donorProfile?.gender,
+          age: app.donor?.donorProfile?.age,
+          weight: app.donor?.donorProfile?.weight
+        }
+      };
+    });
 
     res.json(formatted);
   } catch (error) {
-    res.status(500).json({ error: 'Server error' });
+    res.status(500).json({ error: 'Server error loading applications.' });
   }
 }
 
 /**
- * Update the status of a donation application (Hospital view).
+ * Update the status of a donation application (Hospital view) inside a MongoDB transaction.
  */
 async function updateDonationStatus(req, res) {
   const { id } = req.params;
-  const { status, scheduledDate } = req.body; // status: "SCHEDULED" | "COMPLETED" | "REJECTED"
+  const { status, scheduledDate } = req.body;
 
-  if (!status) return res.status(400).json({ error: 'Status is required.' });
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: 'Invalid application ID.' });
+  }
+  if (!status) {
+    return res.status(400).json({ error: 'Status is required.' });
+  }
+
+  if (status === 'SCHEDULED') {
+    const dateCheck = validateFutureDate(scheduledDate, 'Scheduled appointment date');
+    if (!dateCheck.valid) {
+      return res.status(400).json({ error: dateCheck.error });
+    }
+  }
 
   try {
-    const donation = await donationService.findById(id);
-
-    if (!donation) return res.status(404).json({ error: 'Application record not found.' });
-
-    // Validate ownership
-    if (donation.request.hospitalId !== req.user.id) {
-      return res.status(403).json({ error: 'Unauthorized hospital operation.' });
-    }
-
-    const updateData = { status };
-
-    if (status === 'SCHEDULED') {
-      if (!scheduledDate) return res.status(400).json({ error: 'Scheduled date is required for appointment.' });
-      updateData.scheduledDate = new Date(scheduledDate);
-    } else if (status === 'COMPLETED') {
-      updateData.completedAt = new Date();
-      // Generate certificate signature/url path
-      updateData.certificateUrl = `BLOODLINK-CERT-${donation.id}-${Date.now().toString().slice(-4)}`;
-    }
-
-    const result = await donationService.updateDonationStatusTransaction(
-      id,
-      donation.donorId,
-      updateData,
-      status
-    );
-
-    // Notify Donor of Status Change
-    const hospital = await userService.findById(req.user.id);
-
-    let notificationTitle = 'Donation Application Updated';
-    let notificationMsg = `Your application status is now ${status}.`;
-
-    if (status === 'SCHEDULED') {
-      notificationTitle = '📅 Donation Appointment Scheduled!';
-      notificationMsg = `Your donation is scheduled at ${hospital.hospitalProfile.name} for ${new Date(scheduledDate).toLocaleString()}.`;
-    } else if (status === 'COMPLETED') {
-      notificationTitle = '🎉 Donation Completed! Thank You!';
-      notificationMsg = `Congratulations! You successfully donated blood at ${hospital.hospitalProfile.name}. Your certificate is now ready for download.`;
-    } else if (status === 'REJECTED') {
-      notificationTitle = 'Application Review Complete';
-      notificationMsg = `Your donation application to ${hospital.hospitalProfile.name} was not accepted at this time.`;
-    }
-
-    await notificationService.createNotification(
-      donation.donorId,
-      notificationTitle,
-      notificationMsg
-    );
-
+    const result = await donationService.updateDonationStatusTransaction({
+      donationId: id,
+      hospitalId: req.user.id,
+      status,
+      scheduledDate
+    });
     res.json(result);
   } catch (error) {
-    console.error('Update donation status error:', error);
-    res.status(500).json({ error: 'Server error updating status.' });
+    if (isTransactionConflictError(error)) {
+      return res.status(409).json({ error: 'Application state changed concurrently. Please refresh.' });
+    }
+    if (!error.status || error.status >= 500) {
+      console.error('Update donation status error:', error);
+    }
+    res.status(error.status || 500).json({ error: error.message || 'Server error updating status.' });
+  }
+}
+
+/**
+ * Cancel a donation application by the donor inside a MongoDB transaction.
+ */
+async function cancelDonation(req, res) {
+  const { id } = req.params;
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: 'Invalid donation application ID.' });
+  }
+
+  try {
+    const updated = await donationService.cancelDonationTransaction({
+      donationId: id,
+      donorId: req.user.id
+    });
+    res.json(updated);
+  } catch (error) {
+    if (isTransactionConflictError(error)) {
+      return res.status(409).json({ error: 'Application state changed concurrently. Please refresh.' });
+    }
+    if (!error.status || error.status >= 500) {
+      console.error('Cancel donation error:', error);
+    }
+    res.status(error.status || 500).json({ error: error.message || 'Server error cancelling donation.' });
   }
 }
 
@@ -168,12 +150,16 @@ async function updateDonationStatus(req, res) {
  */
 async function getCertificate(req, res) {
   const { id } = req.params;
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: 'Invalid donation ID.' });
+  }
+
   try {
     const donation = await donationService.findByIdWithDetails(id);
+    if (!donation || !donation.request) {
+      return res.status(404).json({ error: 'Donation record not found.' });
+    }
 
-    if (!donation) return res.status(404).json({ error: 'Donation record not found.' });
-
-    // Verify user owns this certificate, or is the hospital that administered it, or is admin
     if (donation.donorId !== req.user.id && donation.request.hospitalId !== req.user.id && req.user.role !== 'ADMIN') {
       return res.status(403).json({ error: 'Access forbidden: You cannot view this certificate.' });
     }
@@ -182,7 +168,6 @@ async function getCertificate(req, res) {
       return res.status(400).json({ error: 'Donation has not been completed. Certificate is unavailable.' });
     }
 
-    // Load hospital details
     const hosp = await userService.findById(donation.request.hospitalId);
 
     res.json({
@@ -190,11 +175,9 @@ async function getCertificate(req, res) {
       completedAt: donation.completedAt,
       bloodGroup: donation.request.bloodGroup,
       donor: {
-        name: donation.donor.donorProfile?.name,
-        email: donation.donor.email,
-        phone: donation.donor.donorProfile?.phone,
-        gender: donation.donor.donorProfile?.gender,
-        age: donation.donor.donorProfile?.age
+        name: donation.donor?.donorProfile?.name,
+        gender: donation.donor?.donorProfile?.gender,
+        age: donation.donor?.donorProfile?.age
       },
       hospital: {
         name: hosp?.hospitalProfile?.name,
@@ -202,7 +185,6 @@ async function getCertificate(req, res) {
         licenseNumber: hosp?.hospitalProfile?.licenseNumber
       }
     });
-
   } catch (error) {
     res.status(500).json({ error: 'Server error loading certificate.' });
   }
@@ -212,5 +194,6 @@ export {
   applyDonation,
   getApplicationsByRequest,
   updateDonationStatus,
+  cancelDonation,
   getCertificate
 };

@@ -1,15 +1,21 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import * as userService from '../services/userService.js';
+import { extractAndValidateCoordinates } from '../utils/geoValidation.js';
+import {
+  sanitizeString,
+  validateDonorDetails,
+  validateEmail,
+  validatePassword
+} from '../utils/validation.js';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) {
   throw new Error('JWT_SECRET environment variable is not defined');
 }
 
-/**
- * Helper to generate JWT Token.
- */
+const ALLOWED_PUBLIC_ROLES = ['DONOR', 'HOSPITAL'];
+
 const generateToken = (user) => {
   return jwt.sign(
     { id: user.id, email: user.email, role: user.role },
@@ -19,36 +25,72 @@ const generateToken = (user) => {
 };
 
 /**
- * Register a new user with donor or hospital profile.
+ * Register a new DONOR or HOSPITAL user with profile.
+ * Administrator registration is strictly disallowed via public signup.
  */
 async function register(req, res) {
   const { email, password, role, name, phone, address, latitude, longitude, additionalDetails } = req.body;
 
-  if (!email || !password || !role || !name) {
-    return res.status(400).json({ error: 'Please provide all required fields.' });
+  const emailCheck = validateEmail(email);
+  if (!emailCheck.valid) {
+    return res.status(400).json({ error: emailCheck.error });
+  }
+
+  const passwordCheck = validatePassword(password);
+  if (!passwordCheck.valid) {
+    return res.status(400).json({ error: passwordCheck.error });
+  }
+
+  const normalizedRole = sanitizeString(role).toUpperCase();
+  if (!ALLOWED_PUBLIC_ROLES.includes(normalizedRole)) {
+    return res.status(403).json({
+      error: 'Public registration is restricted to DONOR and HOSPITAL roles.'
+    });
+  }
+
+  const cleanName = sanitizeString(name);
+  if (!cleanName) {
+    return res.status(400).json({ error: 'Name is required.' });
+  }
+
+  const coordCheck = extractAndValidateCoordinates({ latitude, longitude });
+  if (!coordCheck.valid) {
+    return res.status(400).json({ error: coordCheck.error });
+  }
+
+  let validatedDetails = {};
+  if (normalizedRole === 'DONOR') {
+    const donorCheck = validateDonorDetails(additionalDetails || {}, { partial: false });
+    if (!donorCheck.valid) {
+      return res.status(400).json({ error: donorCheck.error });
+    }
+    validatedDetails = donorCheck.data;
+  } else {
+    const licenseNumber = sanitizeString(additionalDetails?.licenseNumber);
+    if (!licenseNumber) {
+      return res.status(400).json({ error: 'Medical license number is required for hospital registration.' });
+    }
+    validatedDetails = { licenseNumber };
   }
 
   try {
-    // Check if user already exists
-    const existingUser = await userService.findByEmail(email);
+    const existingUser = await userService.findByEmail(emailCheck.email);
     if (existingUser) {
-      return res.status(400).json({ error: 'User with this email already exists.' });
+      return res.status(409).json({ error: 'User with this email already exists.' });
     }
 
-    // Hash password
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    // Create user and profile in model transaction
     const result = await userService.createUserWithProfile({
-      email,
+      email: emailCheck.email,
       password: hashedPassword,
-      role,
-      name,
-      phone,
-      address,
-      latitude,
-      longitude,
-      additionalDetails
+      role: normalizedRole,
+      name: cleanName,
+      phone: sanitizeString(phone),
+      address: sanitizeString(address),
+      latitude: coordCheck.latitude,
+      longitude: coordCheck.longitude,
+      additionalDetails: validatedDetails
     });
 
     const userWithProfile = await userService.findById(result.id);
@@ -63,10 +105,12 @@ async function register(req, res) {
         profile: userWithProfile.role === 'DONOR' ? userWithProfile.donorProfile : userWithProfile.hospitalProfile
       }
     });
-
   } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({ error: 'User with this email already exists.' });
+    }
     console.error('Registration error:', error);
-    res.status(500).json({ error: 'Server error during registration.' });
+    res.status(error.status || 500).json({ error: error.message || 'Server error during registration.' });
   }
 }
 
@@ -76,19 +120,20 @@ async function register(req, res) {
 async function login(req, res) {
   const { email, password } = req.body;
 
-  if (!email || !password) {
-    return res.status(400).json({ error: 'Please provide email and password.' });
+  const emailCheck = validateEmail(email);
+  if (!emailCheck.valid || !password) {
+    return res.status(400).json({ error: 'Please provide a valid email and password.' });
   }
 
   try {
-    const user = await userService.findByEmail(email);
+    const user = await userService.findByEmailWithPassword(emailCheck.email);
     if (!user) {
-      return res.status(400).json({ error: 'Invalid email or password.' });
+      return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) {
-      return res.status(400).json({ error: 'Invalid email or password.' });
+      return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
     const token = generateToken(user);
@@ -101,7 +146,6 @@ async function login(req, res) {
         profile: user.role === 'DONOR' ? user.donorProfile : user.hospitalProfile
       }
     });
-
   } catch (error) {
     console.error('Login error:', error);
     res.status(500).json({ error: 'Server error during login.' });
@@ -109,73 +153,12 @@ async function login(req, res) {
 }
 
 /**
- * Mock Google Login (simulates authentication/auto-registration).
- */
-async function googleLogin(req, res) {
-  const { email, name, picture } = req.body;
-
-  if (!email || !name) {
-    return res.status(400).json({ error: 'Google details missing.' });
-  }
-
-  try {
-    let user = await userService.findByEmail(email);
-
-    if (!user) {
-      // Auto-register as DONOR if user doesn't exist
-      const mockPassword = await bcrypt.hash('google_oauth_fallback_password_2026', 10);
-      const result = await userService.createUserWithProfile({
-        email,
-        password: mockPassword,
-        role: 'DONOR',
-        name,
-        phone: '555-0199',
-        address: 'Google Account Address',
-        latitude: 28.6139, // Default to Delhi
-        longitude: 77.2090,
-        additionalDetails: {
-          bloodGroup: 'O+',
-          age: 26,
-          gender: 'Male',
-          weight: 72
-        },
-        picture
-      });
-
-      user = await userService.findById(result.id);
-    }
-
-    const token = generateToken(user);
-    res.json({
-      token,
-      user: {
-        id: user.id,
-        email: user.email,
-        role: user.role,
-        profile: user.role === 'DONOR' ? user.donorProfile : user.hospitalProfile
-      }
-    });
-
-  } catch (error) {
-    console.error('Google OAuth Mock error:', error);
-    res.status(500).json({ error: 'Server error during Google Authentication.' });
-  }
-}
-
-/**
- * Get current session info.
+ * Get current session info (expects authenticateToken middleware).
  */
 async function getMe(req, res) {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
-
-  if (!token) return res.status(401).json({ error: 'Token missing' });
-
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const user = await userService.findById(decoded.id);
-
-    if (!user) return res.status(404).json({ error: 'User not found' });
+    const user = await userService.findById(req.user.id);
+    if (!user) return res.status(404).json({ error: 'User not found.' });
 
     res.json({
       user: {
@@ -185,14 +168,14 @@ async function getMe(req, res) {
         profile: user.role === 'DONOR' ? user.donorProfile : user.hospitalProfile
       }
     });
-  } catch (err) {
-    res.status(401).json({ error: 'Invalid token' });
+  } catch (error) {
+    console.error('getMe error:', error);
+    res.status(500).json({ error: 'Server error loading session.' });
   }
 }
 
 export {
   register,
   login,
-  googleLogin,
   getMe
 };

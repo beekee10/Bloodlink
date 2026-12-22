@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Shield, ShieldAlert, Award, FileSpreadsheet, Users, Trash2, CheckCircle, RefreshCw, Building2, Search, Check, X, AlertTriangle, ExternalLink, Activity } from 'lucide-react';
+import { Shield, ShieldAlert, Award, Users, Trash2, CheckCircle, RefreshCw, Building2, Search, Check, AlertTriangle, Activity } from 'lucide-react';
 import api from '../services/api';
 
 const AdminDashboard = () => {

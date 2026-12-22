@@ -1,133 +1,120 @@
-# BloodLink – AI-Powered Blood Donation & Emergency Matching Platform
+# BloodLink – Location-Based Blood Donation Platform
 
-BloodLink is a modern full-stack web application designed to bridge the gap between blood donors and healthcare facilities. By utilizing AI-powered triage and precise geolocation-based matching, BloodLink helps hospitals find compatible donors, manage emergency donation workflows, and reward life-saving acts.
-
----
-
-## 🚀 Key Features
-
-### 🏥 For Hospitals
-- **Emergency Blood Request Triage**: Post blood needs with detailed diagnosis appeals.
-- **AI-Powered Emergency Classification**: Integrates Google Gemini AI to analyze case descriptions, determine severity scores (0-100), and auto-detect critical urgency levels.
-- **AI Smart Post Writer**: Instantly generate compelling Outreach Posts to invite local donors.
-- **AI Donor Matching & Suitability Ranking**: View list of nearby medically eligible donors ranked by GPS distance and donation suitability.
-- **Razorpay Premium Plans**: Subscribe to premium plans (Starter, Professional, Enterprise) with monthly or yearly billing cycles.
-- **Donation Certificate Issuer**: Mark donations as complete to automatically generate and issue digital certificates to donors.
-
-### 🩸 For Donors
-- **Proximity Alerts**: Receive real-time dashboard notifications for nearby emergency blood requests matching their blood type.
-- **Eligibility Verification**: Automatic tracker enforcing a medically standard 56-day cool-off period between whole blood donations.
-- **Interactive FAQ Bot**: Ask questions about eligibility (tattoos, diabetes, etc.) and receive accurate, instant answers with medical disclaimers using Gemini AI.
-- **Donation History & Certificates**: View completed donation records and digital appreciation awards.
+BloodLink is a MERN stack web application designed to connect verified hospitals with nearby eligible blood donors using Haversine distance matching, ACID transactions, and role-based access control.
 
 ---
 
-## 🛠️ Tech Stack
+## Core Features
+
+### For Hospitals
+- **Publish Blood Requests**: Create requests specifying blood group, clinical instructions, search radius (km), and deadline (one selected donor per request).
+- **Location-Based Donor Matching (Haversine)**: Filters available, blood-type-compatible donors who satisfy preliminary cooldown/eligibility rules and calculates exact distance via the Haversine formula using stored `latitude`/`longitude` coordinates, delivering bulk in-app notifications.
+- **Applicant Management**: Review submitted donor applications (without ranking or suitability scores), select one donor (atomically locking the request to `ASSIGNED` and rejecting remaining applicants), schedule appointments, and confirm completed donations.
+- **Reopen or Cancel Requests**: Reopen an `ASSIGNED` request if the selected donor cancels before the deadline, or cancel active requests.
+- **Digital Donation Certificates**: Automatically issue verifiable certificates when donations are marked `COMPLETED`.
+
+### For Donors
+- **Matching Feed & Interactive Map**: View active, unexpired blood requests matching your blood group within the hospital's radius on a Leaflet + OpenStreetMap view.
+- **Preliminary Eligibility & Cooldown Tracking**: Automatic preliminary checks (90-day whole blood donation cooldown, age, weight, blood group, and availability). *Final medical eligibility and compatibility are always determined by qualified hospital staff.*
+- **Application Lifecycle & Certificates**: Apply to open requests, withdraw or cancel if needed, track status (`APPLIED`, `SELECTED`, `SCHEDULED`, `COMPLETED`, `REJECTED`, `CANCELLED`), and print/download donation certificates.
+- **In-App Notifications**: Receive alerts for matching blood requests, selection/rejection decisions, appointments, and completion.
+
+### For Administrators
+- **Hospital Verification**: Review hospital medical licenses, approve or suspend verification, and oversee platform metrics. (Public registration is restricted to `DONOR` and `HOSPITAL`; admin accounts are provisioned via CLI.)
+
+---
+
+## Tech Stack
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React (Vite), Axios, Tailwind CSS, Leaflet Maps, Lucide Icons |
-| **Backend** | Node.js, Express, MongoDB (Mongoose) |
-| **Authentication** | JSON Web Tokens (JWT), bcryptjs |
-| **AI Integration** | Google Generative AI SDK (`gemini-1.5-flash` with failover to `gemini-1.5-pro`) |
-| **Payment Gateway** | Razorpay Node SDK & Checkout JS |
+| **Frontend** | React 19, Vite, Tailwind CSS, React Router, Axios, Leaflet.js + OpenStreetMap, Lucide Icons |
+| **Backend** | Node.js, Express.js, Mongoose |
+| **Database** | MongoDB Atlas (compound unique indexes, ACID transactions) |
+| **Authentication** | JWT (`jsonwebtoken`), `bcryptjs`, Role-Based & Resource-Ownership Authorization |
 
 ---
 
-## 📂 Project Structure
+## Project Structure
 
 ```text
-├── backend/                   # Node.js + Express API
+BloodLink/
+├── backend/
 │   ├── src/
-│   │   ├── config.js          # Dotenv initialization
-│   │   ├── db.js              # MongoDB Atlas connection
-│   │   ├── controllers/       # Controller handlers (auth, request, hospital, admin)
-│   │   ├── middleware/        # Authentication & Role checking
-│   │   ├── models/            # Mongoose Schemas (User, profiles, requests, notifications)
-│   │   ├── routes/            # Express route mountings
-│   │   ├── services/          # Business logic layers (Gemini, Matching, Razorpay)
-│   │   └── server.js          # App entrypoint
+│   │   ├── config.js               # Environment validation
+│   │   ├── db.js                   # MongoDB connection
+│   │   ├── server.js               # Express app & route mounting
+│   │   ├── middleware/auth.js      # JWT authentication & RBAC checkRole
+│   │   ├── models/                 # Mongoose schemas (6 collections + indexes)
+│   │   ├── routes/                 # Express routers (auth, users, hospitals, requests, donations, admin)
+│   │   ├── controllers/            # HTTP request/response handlers
+│   │   ├── services/               # Transactional & DB business logic
+│   │   ├── utils/                  # Eligibility rules, validation, geoValidation, transactions
+│   │   └── scripts/                # Admin creation & DB migration scripts
+│   ├── tests/                      # Automated backend integration tests (node:test)
 │   └── package.json
 │
-├── frontend/                  # React (Vite) Single Page Application
+├── frontend/
 │   ├── src/
-│   │   ├── assets/            # Global styling
-│   │   ├── components/        # Shared components
-│   │   ├── context/           # React Auth State context
-│   │   ├── pages/             # Layout pages (dashboards, login, landing)
-│   │   ├── services/          # Axios instance configured with interceptors
-│   │   └── main.jsx
-│   ├── index.html
-│   ├── vercel.json            # Vercel SPA route rewrites configuration
+│   │   ├── components/             # Navbar, ProtectedRoute, MapView, donor/, hospital/
+│   │   ├── context/AuthContext.jsx # Global JWT session state
+│   │   ├── pages/                  # Login, Register, DonorDashboard, HospitalDashboard, AdminDashboard
+│   │   ├── services/api.js         # Axios client with Bearer & 401 interceptors
+│   │   └── App.jsx                 # Client router & layout
 │   └── package.json
 ```
 
 ---
 
-## ⚙️ Getting Started Locally
+## Getting Started Locally
 
 ### 1. Backend Setup
-1. Navigate to the backend directory:
+1. Navigate to `backend` and install dependencies:
    ```bash
    cd backend
-   ```
-2. Install dependencies:
-   ```bash
    npm install
    ```
-3. Create a `.env` file in the `backend/` directory:
+2. Configure `backend/.env`:
    ```env
    PORT=5000
    DATABASE_URL=your_mongodb_atlas_connection_string
    JWT_SECRET=your_secure_jwt_secret
-   GEMINI_API_KEY=your_gemini_api_key
-   RAZORPAY_KEY_ID=your_razorpay_key_id
-   RAZORPAY_KEY_SECRET=your_razorpay_key_secret
    ```
-4. Start the backend server in development mode:
+   > **Note**: MongoDB transactions require a replica set (such as MongoDB Atlas or a local single-node replica set).
+3. *(Optional)* Provision an Admin account via the CLI script:
+   ```bash
+   npm run create-admin -- admin@example.com StrongPassword123
+   ```
+4. *(If upgrading existing data)* Run the migration scripts:
+   ```bash
+   npm run migrate:geo
+   npm run migrate:cleanup
+   ```
+5. Start the backend server:
    ```bash
    npm run dev
+   ```
+6. Run backend automated tests:
+   ```bash
+   npm test
    ```
 
 ### 2. Frontend Setup
-1. Navigate to the frontend directory:
+1. Navigate to `frontend` and install dependencies:
    ```bash
    cd ../frontend
-   ```
-2. Install dependencies:
-   ```bash
    npm install
    ```
-3. Create a `.env` file in the `frontend/` directory:
+2. Configure `frontend/.env`:
    ```env
-   VITE_RAZORPAY_KEY_ID=your_razorpay_key_id
    VITE_API_BASE_URL=http://localhost:5000/api
    ```
-4. Start the frontend dev server:
+3. Start the frontend dev server:
    ```bash
    npm run dev
    ```
-
----
-
-## ☁️ Deployment
-
-### Deployed Services
-- **Backend**: Hosted on [Render](https://render.com/) at `https://bloodlink-backend-jnhc.onrender.com`
-- **Frontend**: Hosted on [Vercel](https://vercel.com/) at `https://bloodlink-frontend-ochre.vercel.app/`
-
-### Deployment Setup Details
-
-#### Render (Backend)
-- **Root Directory**: `backend`
-- **Build Command**: `npm install`
-- **Start Command**: `npm start`
-- Ensure all environment variables listed in the backend `.env` configuration are added under **Render Web Service Settings -> Environment Variables**.
-
-#### Vercel (Frontend)
-- **Root Directory**: `frontend`
-- **Build Command**: `npm run build`
-- **Output Directory**: `dist`
-- Configure these environment variables in your Vercel Dashboard:
-  - `VITE_RAZORPAY_KEY_ID`
-  - `VITE_API_BASE_URL` (points to your live backend Render URL + `/api`)
+4. Lint & build for production:
+   ```bash
+   npm run lint
+   npm run build
+   ```

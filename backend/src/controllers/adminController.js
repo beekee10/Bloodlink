@@ -1,21 +1,22 @@
 import * as userService from '../services/userService.js';
 import * as bloodRequestService from '../services/bloodRequestService.js';
 import * as donationService from '../services/donationService.js';
-import * as notificationService from '../services/notificationService.js';
+import { isValidObjectId } from '../utils/validation.js';
 
 /**
  * Get Admin dashboard stats and pending hospital registrations.
  */
 async function getDashboard(req, res) {
   try {
-    const donorsCount = await userService.countDonors();
-    const hospitalsCount = await userService.countHospitals();
-    
-    const activeRequests = await bloodRequestService.countActive();
-    const completedDonations = await donationService.countCompleted();
-    
-    // Get list of hospitals that are pending verification
-    const pendingHospitals = await userService.findPendingHospitals();
+    await bloodRequestService.expireOverdueRequests();
+
+    const [donorsCount, hospitalsCount, activeRequests, completedDonations, pendingHospitals] = await Promise.all([
+      userService.countDonors(),
+      userService.countHospitals(),
+      bloodRequestService.countActive(),
+      donationService.countCompleted(),
+      userService.findPendingHospitals()
+    ]);
 
     res.json({
       stats: {
@@ -30,8 +31,7 @@ async function getDashboard(req, res) {
         name: h.hospitalProfile?.name,
         address: h.hospitalProfile?.address,
         phone: h.hospitalProfile?.phone,
-        licenseNumber: h.hospitalProfile?.licenseNumber,
-        trialEndsAt: h.hospitalProfile?.trialEndsAt
+        licenseNumber: h.hospitalProfile?.licenseNumber
       }))
     });
   } catch (error) {
@@ -41,7 +41,7 @@ async function getDashboard(req, res) {
 }
 
 /**
- * Get list of all hospital profiles.
+ * Get list of all hospital profiles (without password hashes).
  */
 async function getAllHospitals(req, res) {
   try {
@@ -57,44 +57,43 @@ async function getAllHospitals(req, res) {
  */
 async function verifyHospital(req, res) {
   const { id } = req.params;
-  const { verify } = req.body; // true to verify, false to unverify
+  const { verify } = req.body;
+
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: 'Invalid hospital user ID.' });
+  }
+  if (typeof verify !== 'boolean') {
+    return res.status(400).json({ error: 'Verification boolean flag "verify" is required.' });
+  }
 
   try {
-    const hospitalProfile = await userService.findHospitalProfileByUserId(id);
-
-    if (!hospitalProfile) {
-      return res.status(404).json({ error: 'Hospital profile not found.' });
-    }
-
     const updatedProfile = await userService.updateHospitalVerification(id, verify);
-
-    // Notify Hospital User
-    await notificationService.createNotification(
-      id,
-      verify ? '✓ Account Verified!' : 'Account Verification Removed',
-      verify 
-        ? 'Congratulations! Your hospital profile has been verified by the Admin. You can now post blood requests.' 
-        : 'Your hospital verification has been suspended. Please check with support.'
-    );
-
     res.json(updatedProfile);
   } catch (error) {
     console.error('Verify hospital error:', error);
-    res.status(500).json({ error: 'Failed to verify hospital.' });
+    res.status(error.status || 500).json({ error: error.message || 'Failed to verify hospital.' });
   }
 }
 
 /**
- * Delete a user profile (cascades user and related profile).
+ * Delete a user profile (cascades user, profiles, notifications, and active hospital requests).
  */
 async function deleteUser(req, res) {
   const { id } = req.params;
+
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: 'Invalid user ID.' });
+  }
+  if (id === req.user.id) {
+    return res.status(400).json({ error: 'You cannot delete your own administrator account.' });
+  }
+
   try {
     await userService.deleteUser(id);
-    res.json({ success: true, message: 'User account removed/blocked successfully.' });
+    res.json({ success: true, message: 'User account removed successfully.' });
   } catch (error) {
     console.error('Delete user error:', error);
-    res.status(500).json({ error: 'Failed to block/remove user account.' });
+    res.status(error.status || 500).json({ error: error.message || 'Failed to remove user account.' });
   }
 }
 

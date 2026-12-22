@@ -9,12 +9,23 @@ const DonorProfileSchema = new mongoose.Schema({
   gender: { type: String, default: 'Male' },
   weight: { type: Number, default: 70 },
   address: { type: String, default: '' },
-  latitude: { type: Number, default: 0 },
-  longitude: { type: Number, default: 0 },
+  latitude: {
+    type: Number,
+    required: true,
+    min: [-90, 'Latitude must be >= -90'],
+    max: [90, 'Latitude must be <= 90']
+  },
+  longitude: {
+    type: Number,
+    required: true,
+    min: [-180, 'Longitude must be >= -180'],
+    max: [180, 'Longitude must be <= 180']
+  },
   availability: { type: Boolean, default: true },
-  lastDonationDate: { type: Date, default: null },
-  profilePicture: { type: String, default: '' }
+  lastDonationDate: { type: Date, default: null }
 }, { timestamps: true });
+
+DonorProfileSchema.index({ bloodGroup: 1, availability: 1 });
 
 const DonorProfile = mongoose.models.DonorProfile || mongoose.model('DonorProfile', DonorProfileSchema);
 

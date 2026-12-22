@@ -1,23 +1,50 @@
 import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 
+function extractLatLon({ latitude, longitude }) {
+  if (
+    latitude !== undefined &&
+    latitude !== null &&
+    latitude !== '' &&
+    longitude !== undefined &&
+    longitude !== null &&
+    longitude !== ''
+  ) {
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+    if (
+      Number.isFinite(lat) &&
+      Number.isFinite(lon) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lon >= -180 &&
+      lon <= 180
+    ) {
+      return { lat, lon };
+    }
+  }
+
+  return null;
+}
+
 const MapView = ({ latitude, longitude, markers = [], radius, centerLabel = "Your Location" }) => {
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
   const markersLayerRef = useRef(null);
   const circleLayerRef = useRef(null);
 
-  useEffect(() => {
-    if (!mapContainerRef.current) return;
+  const center = extractLatLon({ latitude, longitude });
+  const parsedLat = center?.lat;
+  const parsedLon = center?.lon;
 
-    const parsedLat = parseFloat(latitude) || 28.6139;
-    const parsedLon = parseFloat(longitude) || 77.2090;
+  useEffect(() => {
+    if (!mapContainerRef.current || parsedLat === undefined || parsedLon === undefined) return;
 
     // Initialize leaflet map instance
     if (!mapInstanceRef.current) {
       mapInstanceRef.current = L.map(mapContainerRef.current).setView([parsedLat, parsedLon], 12);
       
-      // Load OpenStreetMap tiles (premium dark themed styles or standard)
+      // Load OpenStreetMap tiles
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors'
       }).addTo(mapInstanceRef.current);
@@ -39,12 +66,12 @@ const MapView = ({ latitude, longitude, markers = [], radius, centerLabel = "You
     }
 
     // Draw active radius (if radius provided in km)
-    if (radius) {
+    if (radius && Number(radius) > 0) {
       circleLayerRef.current = L.circle([parsedLat, parsedLon], {
         color: '#d91a2a',
         fillColor: '#d91a2a',
         fillOpacity: 0.1,
-        radius: radius * 1000 // Km to meters
+        radius: Number(radius) * 1000 // Km to meters
       }).addTo(mapInstanceRef.current);
     }
 
@@ -69,7 +96,11 @@ const MapView = ({ latitude, longitude, markers = [], radius, centerLabel = "You
 
     // Map matched donor/hospital list as Red pins
     markers.forEach(m => {
-      if (!m.latitude || !m.longitude) return;
+      const markerPos = extractLatLon({
+        latitude: m.latitude,
+        longitude: m.longitude
+      });
+      if (!markerPos) return;
 
       const markerPin = L.divIcon({
         className: 'marker-pin-icon',
@@ -88,16 +119,23 @@ const MapView = ({ latitude, longitude, markers = [], radius, centerLabel = "You
           <h4 class="font-bold text-bloodred-600">${m.name}</h4>
           <p class="m-0 text-[10px]">Distance: <b>${m.distance || '?'} km</b></p>
           ${m.phone ? `<p class="m-0 text-[10px]">Phone: ${m.phone}</p>` : ''}
-          ${m.suitabilityScore ? `<span class="inline-block mt-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">Suitability: ${m.suitabilityScore}%</span>` : ''}
         </div>
       `;
 
-      L.marker([m.latitude, m.longitude], { icon: markerPin })
+      L.marker([markerPos.lat, markerPos.lon], { icon: markerPin })
         .addTo(markersLayerRef.current)
         .bindPopup(cardHtml);
     });
 
-  }, [latitude, longitude, markers, radius, centerLabel]);
+  }, [parsedLat, parsedLon, markers, radius, centerLabel]);
+
+  if (parsedLat === undefined || parsedLon === undefined) {
+    return (
+      <div className="relative rounded-2xl overflow-hidden border border-slate-800 shadow-xl bg-slate-900 h-[380px] flex items-center justify-center text-xs text-slate-400">
+        Location coordinates are not available.
+      </div>
+    );
+  }
 
   return (
     <div className="relative rounded-2xl overflow-hidden border border-slate-800 shadow-xl bg-slate-900">

@@ -1,18 +1,19 @@
 import mongoose from 'mongoose';
+import { REQUEST_STATUSES } from '../utils/eligibility.js';
 
 const BloodRequestSchema = new mongoose.Schema({
   hospitalId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   bloodGroup: { type: String, required: true },
-  unitsRequired: { type: Number, required: true },
-  emergencyLevel: { type: String, default: 'NORMAL' },
   description: { type: String, required: true },
   requiredBefore: { type: Date, required: true },
-  radius: { type: Number, default: 10 },
-  status: { type: String, enum: ['OPEN', 'COMPLETED', 'CANCELLED'], default: 'OPEN' },
-  aiPriority: String,
-  aiScore: Number,
-  aiReason: String
+  radius: { type: Number, required: true },
+  status: { type: String, enum: REQUEST_STATUSES, default: 'OPEN' },
+  selectedDonorId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  selectedApplicationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Donation', default: null }
 }, { timestamps: true });
+
+BloodRequestSchema.index({ status: 1, requiredBefore: 1 });
+BloodRequestSchema.index({ hospitalId: 1, createdAt: -1 });
 
 const BloodRequest = mongoose.models.BloodRequest || mongoose.model('BloodRequest', BloodRequestSchema);
 

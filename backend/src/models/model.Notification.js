@@ -7,6 +7,8 @@ const NotificationSchema = new mongoose.Schema({
   isRead: { type: Boolean, default: false }
 }, { timestamps: true });
 
+NotificationSchema.index({ userId: 1, createdAt: -1 });
+
 const Notification = mongoose.models.Notification || mongoose.model('Notification', NotificationSchema);
 
 export default Notification;

@@ -1,23 +1,72 @@
-import { classifyEmergency, generateSmartRequest } from '../services/gemini.js';
-import { isDonorMedicallyEligible, calculateDistance, rankDonors } from '../services/matching.js';
+import { extractAndValidateCoordinates, validateRadius } from '../utils/geoValidation.js';
+import { isValidObjectId, sanitizeString, validateBloodGroup, validateFutureDate } from '../utils/validation.js';
+import { isTransactionConflictError } from '../utils/transaction.js';
 import * as userService from '../services/userService.js';
 import * as bloodRequestService from '../services/bloodRequestService.js';
+import * as donationService from '../services/donationService.js';
 import * as notificationService from '../services/notificationService.js';
 
 /**
- * Create a new blood request with AI classification and notification targeting.
+ * Helper to bulk-notify matching nearby donors using Haversine distance matching.
+ */
+async function notifyMatchingDonors(hospital, request, isReopened = false) {
+  const coordCheck = extractAndValidateCoordinates({
+    latitude: hospital.hospitalProfile.latitude,
+    longitude: hospital.hospitalProfile.longitude
+  });
+  if (!coordCheck.valid) {
+    throw new Error(coordCheck.error);
+  }
+
+  const { longitude: hospitalLon, latitude: hospitalLat } = coordCheck;
+  const matchedProfiles = await userService.findMatchingEligibleDonors({
+    bloodGroup: request.bloodGroup,
+    longitude: hospitalLon,
+    latitude: hospitalLat,
+    radiusKm: request.radius
+  });
+
+  if (matchedProfiles.length === 0) return 0;
+
+  // Bulk insert notifications for all matched donors
+  const userIds = matchedProfiles.map(p => p.userId);
+  await notificationService.createBulkNotifications(
+    userIds,
+    isReopened ? `Reopened Blood Request: ${request.bloodGroup}` : `Blood Request Alert: ${request.bloodGroup}`,
+    `${hospital.hospitalProfile.name} needs a ${request.bloodGroup} donor within ${request.radius} km (deadline: ${new Date(request.requiredBefore).toLocaleDateString()}).`
+  );
+
+  return matchedProfiles.length;
+}
+
+/**
+ * Create a new blood request and bulk-notify matching nearby donors.
  */
 async function createRequest(req, res) {
-  const { bloodGroup, unitsRequired, emergencyLevel, description, requiredBefore, radius } = req.body;
+  const { bloodGroup, description, requiredBefore, radius } = req.body;
 
-  if (!bloodGroup || !unitsRequired || !description || !requiredBefore) {
-    return res.status(400).json({ error: 'Please fill in all required fields.' });
+  const bgCheck = validateBloodGroup(bloodGroup);
+  if (!bgCheck.valid) {
+    return res.status(400).json({ error: bgCheck.error });
+  }
+
+  const cleanDescription = sanitizeString(description);
+  if (!cleanDescription) {
+    return res.status(400).json({ error: 'Request description is required.' });
+  }
+
+  const deadlineCheck = validateFutureDate(requiredBefore, 'Deadline');
+  if (!deadlineCheck.valid) {
+    return res.status(400).json({ error: deadlineCheck.error });
+  }
+
+  const radiusCheck = validateRadius(radius);
+  if (!radiusCheck.valid) {
+    return res.status(400).json({ error: radiusCheck.error });
   }
 
   try {
-    // Check if hospital profile is verified and active
     const hospital = await userService.findById(req.user.id);
-
     if (!hospital || !hospital.hospitalProfile) {
       return res.status(404).json({ error: 'Hospital profile not found.' });
     }
@@ -26,89 +75,42 @@ async function createRequest(req, res) {
       return res.status(403).json({ error: 'Your hospital account is awaiting Admin verification. You cannot post requests yet.' });
     }
 
-    // Check trial & subscription expiration
-    const now = new Date();
-    if (hospital.hospitalProfile.subscriptionStatus === 'TRIAL' && now > new Date(hospital.hospitalProfile.trialEndsAt)) {
-      return res.status(403).json({ error: 'Your 14-day free trial has expired. Please buy a membership plan in the subscription tab to continue posting blood requests.' });
-    }
-    if (hospital.hospitalProfile.subscriptionStatus === 'EXPIRED') {
-      return res.status(403).json({ error: 'Your membership subscription has expired. Please renew your plan in the subscription tab to continue.' });
-    }
-    if (hospital.hospitalProfile.subscriptionStatus === 'ACTIVE' && hospital.hospitalProfile.subscriptionEndsAt && now > new Date(hospital.hospitalProfile.subscriptionEndsAt)) {
-      return res.status(403).json({ error: 'Your active membership subscription has expired. Please renew your plan in the subscription tab to continue.' });
+    const coordCheck = extractAndValidateCoordinates({
+      latitude: hospital.hospitalProfile.latitude,
+      longitude: hospital.hospitalProfile.longitude
+    });
+    if (!coordCheck.valid) {
+      return res.status(400).json({ error: 'Hospital location coordinates are missing or invalid. Please update your profile.' });
     }
 
-    // AI priority classification via Gemini
-    console.log('Running Gemini AI priority classification...');
-    const aiClassification = await classifyEmergency(description);
-
-    // Create blood request in DB
     const request = await bloodRequestService.createBloodRequest({
       hospitalId: req.user.id,
-      bloodGroup,
-      unitsRequired,
-      emergencyLevel,
-      description,
-      requiredBefore,
-      radius,
-      aiPriority: aiClassification.priority,
-      aiScore: aiClassification.score,
-      aiReason: aiClassification.reason
+      bloodGroup: bgCheck.bloodGroup,
+      description: cleanDescription,
+      requiredBefore: deadlineCheck.date,
+      radius: radiusCheck.radius
     });
 
-    // --- Geolocation & Matching Flow ---
-    const donors = await userService.findDonorsByBloodGroup(bloodGroup, false);
-
-    const hospitalLat = hospital.hospitalProfile.latitude;
-    const hospitalLon = hospital.hospitalProfile.longitude;
-    const matchRadius = request.radius;
-
-    let matchedDonorsCount = 0;
-
-    // Filter matched and eligible donors
-    for (const donor of donors) {
-      const profile = donor.donorProfile;
-      if (!profile) continue;
-
-      const distance = calculateDistance(hospitalLat, hospitalLon, profile.latitude, profile.longitude);
-      const isEligible = isDonorMedicallyEligible(profile.lastDonationDate);
-      const isAvailable = profile.availability;
-
-      if (distance <= matchRadius && isEligible && isAvailable) {
-        matchedDonorsCount++;
-
-        // Create in-app notification
-        await notificationService.createNotification(
-          donor.id,
-          `🚨 Emergency Blood Need: ${bloodGroup}`,
-          `${hospital.hospitalProfile.name} requires ${unitsRequired} units of ${bloodGroup} blood within ${distance} km of your location. Emergency Score: ${request.aiScore} (${request.aiPriority}).`
-        );
-
-        // Mock Email
-        console.log(`[EMAIL NOTIFICATION SENT] To: ${donor.email}. Subject: Blood Request Alert. Msg: Hospital ${hospital.hospitalProfile.name} needs ${bloodGroup} blood near you.`);
-      }
-    }
+    const matchedDonorsCount = await notifyMatchingDonors(hospital, request, false);
 
     res.status(201).json({
       request,
-      matchedDonorsCount,
-      aiFeedback: aiClassification
+      matchedDonorsCount
     });
-
   } catch (error) {
     console.error('Create request error:', error);
-    res.status(500).json({ error: 'Server error creating request.' });
+    res.status(error.status || 500).json({ error: error.message || 'Server error creating request.' });
   }
 }
 
 /**
- * List all blood requests (enriched with hospital names).
+ * List all blood requests (Admin only).
  */
 async function getAllRequests(req, res) {
   try {
+    await bloodRequestService.expireOverdueRequests();
     const requests = await bloodRequestService.findMany();
 
-    // Populate hospital names
     const enrichedRequests = [];
     for (const reqObj of requests) {
       const hosp = await userService.findById(reqObj.hospitalId);
@@ -125,44 +127,35 @@ async function getAllRequests(req, res) {
 }
 
 /**
- * Get blood request by ID, including ranked candidate donors.
+ * Get blood request by ID (restricted to owning hospital or admin).
  */
 async function getRequestById(req, res) {
   const { id } = req.params;
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: 'Invalid blood request ID.' });
+  }
+
   try {
+    await bloodRequestService.expireOverdueRequests({ _id: id });
     const request = await bloodRequestService.findById(id);
 
     if (!request) {
       return res.status(404).json({ error: 'Blood request not found.' });
     }
 
-    // Get hospital coords
+    if (req.user.role !== 'ADMIN' && request.hospitalId !== req.user.id) {
+      return res.status(403).json({ error: 'Access forbidden: You can only view details for your own requests.' });
+    }
+
     const hospital = await userService.findById(request.hospitalId);
     if (!hospital || !hospital.hospitalProfile) {
       return res.status(404).json({ error: 'Associated hospital profile not found.' });
     }
 
-    // Find and rank candidate donors
-    const potentialDonors = await userService.findDonorsByBloodGroup(request.bloodGroup, true);
-
-    const eligibleDonors = potentialDonors.filter(donor => {
-      const profile = donor.donorProfile;
-      return profile && isDonorMedicallyEligible(profile.lastDonationDate);
-    });
-
-    const rankedDonors = rankDonors(
-      eligibleDonors,
-      hospital.hospitalProfile.latitude,
-      hospital.hospitalProfile.longitude,
-      request.radius
-    );
-
     res.json({
       request,
-      hospital: hospital.hospitalProfile,
-      rankedDonors
+      hospital: hospital.hospitalProfile
     });
-
   } catch (error) {
     console.error('Get request details error:', error);
     res.status(500).json({ error: 'Server error fetching request details.' });
@@ -170,39 +163,90 @@ async function getRequestById(req, res) {
 }
 
 /**
- * Generate smart request text using Gemini.
+ * Atomically select one donor application for a blood request inside a MongoDB transaction.
  */
-async function getAISuggestion(req, res) {
-  const { bloodGroup, unitsRequired, emergencyLevel, details } = req.body;
+async function selectDonor(req, res) {
+  const { id } = req.params;
+  const { applicationId } = req.body;
+
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: 'Invalid blood request ID.' });
+  }
+  if (!isValidObjectId(applicationId)) {
+    return res.status(400).json({ error: 'Valid application ID is required.' });
+  }
 
   try {
-    const result = await generateSmartRequest(bloodGroup, unitsRequired, emergencyLevel || 'Normal', details);
-    if (result && typeof result === 'object' && result.suggestion) {
-      res.json({
-        suggestion: result.suggestion,
-        bloodGroup: result.detectedBloodGroup || bloodGroup,
-        unitsRequired: result.detectedUnits || unitsRequired,
-        emergencyLevel: result.detectedEmergencyLevel || emergencyLevel || 'Normal'
-      });
-    } else {
-      res.json({ suggestion: result });
-    }
+    await bloodRequestService.expireOverdueRequests({ _id: id });
+    const result = await donationService.selectDonorTransaction({
+      requestId: id,
+      hospitalId: req.user.id,
+      applicationId
+    });
+    res.json(result);
   } catch (error) {
-    console.error('getAISuggestion error:', error);
-    res.status(500).json({ error: 'Failed to generate AI suggestion.' });
+    if (isTransactionConflictError(error)) {
+      return res.status(409).json({ error: 'Request state changed concurrently. Please refresh and try again.' });
+    }
+    if (!error.status || error.status >= 500) {
+      console.error('Select donor error:', error);
+    }
+    res.status(error.status || 500).json({ error: error.message || 'Server error selecting donor.' });
   }
 }
 
 /**
- * Close/complete a blood request.
+ * Reopen an ASSIGNED blood request after the selected donor cancels.
+ */
+async function reopenRequest(req, res) {
+  const { id } = req.params;
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: 'Invalid blood request ID.' });
+  }
+
+  try {
+    const hospital = await userService.findById(req.user.id);
+    if (!hospital || !hospital.hospitalProfile) {
+      return res.status(404).json({ error: 'Hospital profile not found.' });
+    }
+    if (!hospital.hospitalProfile.isVerified) {
+      return res.status(403).json({ error: 'Your hospital account requires Admin verification to reopen requests.' });
+    }
+
+    const reopened = await bloodRequestService.reopenRequestTransaction(id, req.user.id);
+    const matchedDonorsCount = await notifyMatchingDonors(hospital, reopened, true);
+
+    res.json({
+      request: reopened,
+      matchedDonorsCount
+    });
+  } catch (error) {
+    if (isTransactionConflictError(error)) {
+      return res.status(409).json({ error: 'Request state changed concurrently. Please refresh and try again.' });
+    }
+    console.error('Reopen request error:', error);
+    res.status(error.status || 500).json({ error: error.message || 'Server error reopening request.' });
+  }
+}
+
+/**
+ * Cancel a blood request and reject any active applications inside a transaction.
  */
 async function closeRequest(req, res) {
   const { id } = req.params;
+  if (!isValidObjectId(id)) {
+    return res.status(400).json({ error: 'Invalid blood request ID.' });
+  }
+
   try {
-    const updated = await bloodRequestService.updateStatus(id, 'COMPLETED');
+    const updated = await bloodRequestService.cancelRequestTransaction(id, req.user.id);
     res.json(updated);
   } catch (error) {
-    res.status(500).json({ error: 'Failed to close request' });
+    if (isTransactionConflictError(error)) {
+      return res.status(409).json({ error: 'Request state changed concurrently. Please refresh and try again.' });
+    }
+    console.error('Close request error:', error);
+    res.status(error.status || 500).json({ error: error.message || 'Failed to cancel request.' });
   }
 }
 
@@ -210,6 +254,7 @@ export {
   createRequest,
   getAllRequests,
   getRequestById,
-  getAISuggestion,
+  selectDonor,
+  reopenRequest,
   closeRequest
 };

@@ -2,7 +2,6 @@ import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Navbar from './components/Navbar';
-import ChatBot from './components/ChatBot';
 import ProtectedRoute from './components/ProtectedRoute';
 
 import Login from './pages/Login';
@@ -10,10 +9,6 @@ import Register from './pages/Register';
 import DonorDashboard from './pages/DonorDashboard';
 import HospitalDashboard from './pages/HospitalDashboard';
 import AdminDashboard from './pages/AdminDashboard';
-
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-
-const queryClient = new QueryClient();
 
 // Redirect helper component for root URL (/)
 const HomeRedirect = () => {
@@ -37,8 +32,6 @@ const HomeRedirect = () => {
 };
 
 function AppContent() {
-  const { user } = useAuth();
-  
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col justify-between">
       <div>
@@ -79,9 +72,6 @@ function AppContent() {
         </Routes>
       </div>
 
-      {/* Floating Gemini Chatbot FAQ Assistant */}
-      {user && <ChatBot />}
-      
       {/* Footer */}
       <footer className="py-4 border-t border-slate-900 bg-slate-950/40 text-center text-[10px] text-slate-500">
         <p>© 2026 BloodLink System</p>
@@ -92,13 +82,11 @@ function AppContent() {
 
 function App() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <Router>
-          <AppContent />
-        </Router>
-      </AuthProvider>
-    </QueryClientProvider>
+    <AuthProvider>
+      <Router>
+        <AppContent />
+      </Router>
+    </AuthProvider>
   );
 }
 

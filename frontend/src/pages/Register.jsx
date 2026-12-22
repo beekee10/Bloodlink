@@ -56,30 +56,54 @@ const Register = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!email || !password || !name || !latitude || !longitude) {
+    if (!email || !password || !name || latitude === '' || longitude === '') {
       setError('Please fill in all required fields including GPS coordinates.');
       return;
+    }
+
+    const parsedLat = Number(latitude);
+    const parsedLon = Number(longitude);
+    if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
+      setError('Latitude must be a valid number between -90 and 90.');
+      return;
+    }
+    if (!Number.isFinite(parsedLon) || parsedLon < -180 || parsedLon > 180) {
+      setError('Longitude must be a valid number between -180 and 180.');
+      return;
+    }
+
+    if (role === 'DONOR') {
+      const parsedAge = Number(age);
+      const parsedWeight = Number(weight);
+      if (!Number.isInteger(parsedAge) || parsedAge < 17 || parsedAge > 65) {
+        setError('Donor age must be a whole number between 17 and 65.');
+        return;
+      }
+      if (!Number.isFinite(parsedWeight) || parsedWeight < 50) {
+        setError('Donor weight must be at least 50 kg.');
+        return;
+      }
     }
 
     setError('');
     setLoading(true);
 
     const payload = {
-      email,
+      email: email.trim(),
       password,
-      role: email.toLowerCase().includes('admin') ? 'ADMIN' : role,
-      name,
-      phone,
-      address,
-      latitude: parseFloat(latitude),
-      longitude: parseFloat(longitude),
+      role,
+      name: name.trim(),
+      phone: phone.trim(),
+      address: address.trim(),
+      latitude: parsedLat,
+      longitude: parsedLon,
       additionalDetails: role === 'DONOR' ? {
         bloodGroup,
-        age: parseInt(age),
+        age: parseInt(age, 10),
         gender,
         weight: parseFloat(weight)
       } : {
-        licenseNumber
+        licenseNumber: licenseNumber.trim()
       }
     };
 

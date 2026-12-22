@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Bell, LogOut, Heart, ShieldAlert, Award, FileSpreadsheet, Activity, CreditCard } from 'lucide-react';
+import { Bell, LogOut, Heart, ShieldAlert, Award, FileSpreadsheet, Activity } from 'lucide-react';
 import api from '../services/api';
 import { Link, useLocation } from 'react-router-dom';
 
@@ -52,7 +52,7 @@ const Navbar = () => {
 
   const unreadCount = notifications.filter(n => !n.isRead).length;
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
     if (!user) return;
     try {
       const res = await api.get('/users/notifications');
@@ -60,14 +60,14 @@ const Navbar = () => {
     } catch (error) {
       console.error('Error fetching notifications:', error);
     }
-  };
+  }, [user]);
 
   useEffect(() => {
     fetchNotifications();
-    // Poll notifications every 20 seconds for emergency matching simulation
+    // Poll notifications every 20 seconds
     const interval = setInterval(fetchNotifications, 20000);
     return () => clearInterval(interval);
-  }, [user]);
+  }, [fetchNotifications]);
 
   const handleMarkAsRead = async (id) => {
     try {
@@ -89,7 +89,7 @@ const Navbar = () => {
         </div>
         <div>
           <h1 className="font-extrabold text-lg tracking-tight bg-gradient-to-r from-bloodred-500 via-rose-400 to-white bg-clip-text text-transparent">BloodLink</h1>
-          <span className="text-[10px] uppercase tracking-wider text-slate-400 block -mt-1 font-semibold">AI Emergency Matching</span>
+          <span className="text-[10px] uppercase tracking-wider text-slate-400 block -mt-1 font-semibold">Location-Based Matching</span>
         </div>
       </div>
 
@@ -106,7 +106,6 @@ const Navbar = () => {
             <>
               <NavLinkItem to="/hospital" path="/hospital" hash="" icon={Activity} label="Hospital Dashboard" />
               <NavLinkItem to="/hospital#requests" path="/hospital" hash="#requests" icon={FileSpreadsheet} label="Manage Requests" />
-              <NavLinkItem to="/hospital#subscription" path="/hospital" hash="#subscription" icon={CreditCard} label="Subscription Plan" />
             </>
           )}
           {user.role === 'ADMIN' && (
