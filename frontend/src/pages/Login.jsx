@@ -114,11 +114,32 @@ const Login = () => {
             </Link>
           </p>
 
-          <div className="mt-8 p-3 rounded-xl bg-slate-900/60 border border-slate-800/40 text-[12px] text-slate-400 leading-normal text-left">
-            💡 <b>Demo Tip:</b> Use the demo accounts below to sign in instantly. <br /> <br />
-            • <b>Donor:  </b> <i> johndoe@bloodlink.com</i> / <i>donor123</i> <br />
-            • <b>Hospital:  </b> <i> cityhospital@bloodlink.com</i> / <i>hospital123</i> 
-            
+          <div className="mt-8 p-3.5 rounded-xl bg-slate-900/60 border border-slate-800/40 text-[12px] text-slate-400 leading-normal text-left space-y-2">
+            <p>💡 <b>Demo Tip:</b> Click on demo account below to sign in.</p>
+            <div className="space-y-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setEmail('doctor@gmail.com');
+                  setPassword('12345678');
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-950/60 hover:bg-slate-800/70 border border-slate-800/60 transition-colors flex items-center justify-between"
+              >
+                <span>• <b>Hospital:</b> <i>doctor@gmail.com</i> / <i>12345678</i></span>
+                <span className="text-[10px] text-bloodred-400 font-bold">Use</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEmail('donor@gmail.com');
+                  setPassword('12345678');
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-lg bg-slate-950/60 hover:bg-slate-800/70 border border-slate-800/60 transition-colors flex items-center justify-between"
+              >
+                <span>• <b>Donor:</b> <i>donor@gmail.com</i> / <i>12345678</i></span>
+                <span className="text-[10px] text-bloodred-400 font-bold">Use</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
